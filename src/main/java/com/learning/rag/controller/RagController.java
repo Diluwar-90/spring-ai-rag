@@ -22,6 +22,10 @@ public class RagController {
     public RagResponse askQuestion(
             @Valid @RequestBody RagRequest request) {
 
-        return ragService.askQuestion(request.question());
+        return ragService.askQuestion(
+                request.question(),
+                request.documentKey(),
+                request.version()
+        );
     }
 }

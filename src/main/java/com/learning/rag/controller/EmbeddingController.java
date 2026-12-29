@@ -35,8 +35,8 @@ public class EmbeddingController {
         return Map.of("message", "Embedding vector stored");
     }
 
-    @GetMapping("/search")
-    public List<Document> getEmbeddingVector(@Valid @RequestBody EmbeddingRequest request){
+    @PostMapping("/search")
+    public List<Document> getEmbeddingVector(@Valid @RequestBody EmbeddingRequest request) {
         return embeddingService.searchSimilarText(request.text());
     }
 

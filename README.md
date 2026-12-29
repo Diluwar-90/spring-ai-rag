@@ -245,7 +245,7 @@ Request:
 
 Purpose: Retrieve semantically similar documents.
 
-### 4. Upload Document
+### 4. Upload Document (Versioned)
 
 **POST** `/api/documents/upload`
 
@@ -253,11 +253,19 @@ Content-Type: `multipart/form-data`
 
 Parameter:
 
-| Parameter | Type |
-|---|---|
-| file | File |
+| Parameter | Type | Required |
+|---|---|---|
+| file | File | Yes |
+| documentKey | String | No (defaults to sanitized filename) |
 
-Purpose: Extract document content, split it into chunks and store embeddings in pgvector.
+Purpose: Extract document content, split it into chunks, redact PII, and store embeddings in pgvector with automatic versioning. Re-uploading identical content (same SHA-256 hash) skips re-embedding. Uploading updated content increments `version` and keeps previous versions inactive (`is_active = false`) for historical querying and rollback.
+
+### 4a. Document Version Management
+
+- **GET** `/api/documents` — List active documents for the current tenant.
+- **GET** `/api/documents/{documentKey}/versions` — List all versions (active and inactive) for a document.
+- **POST** `/api/documents/{documentKey}/rollback/{version}` — Deactivate the current version and reactivate an older version.
+- **DELETE** `/api/documents/{documentKey}` — Soft-deactivate a document (keeps history for rollback). Pass `?purge=true` to permanently delete chunks and version history.
 
 ### 5. Chunk Preview
 
@@ -281,9 +289,13 @@ Request:
 
 ```json
 {
-  "question": "What is the annual leave policy?"
+  "question": "What is the annual leave policy?",
+  "documentKey": "hr-policy.pdf",
+  "version": 1
 }
 ```
+
+(`documentKey` and `version` are optional. When omitted, only active/latest versions are searched. Pass both to query a specific historical/inactive version.)
 
 Response:
 
@@ -295,16 +307,36 @@ Response:
     {
       "sourceNumber": 1,
       "documentId": "doc-id",
+      "documentKey": "hr-policy.pdf",
+      "version": 1,
       "filename": "hr-policy.pdf",
       "chunkIndex": 0,
       "score": 0.89,
       "excerpt": "Employees receive 20 days of annual leave per year..."
     }
-  ]
+  ],
+  "grounded": true
 }
 ```
 
 Purpose: Retrieve relevant document chunks and generate a grounded answer with inline source citations using OpenAI ChatClient.
+
+## Guardrails and Security
+
+All `/api/**` endpoints include:
+- **API Key Authentication:** Pass `X-API-Key: <key>` matching `APP_API_KEYS` (comma-separated). Enabled by default (`APP_SECURITY_ENABLED=true`); fails closed with `401` when no keys are configured.
+- **Rate Limiting:** Sliding-window per-client limit (`APP_RATE_LIMIT_RPM`, default `60` req/min) returning `429 Too Many Requests` with `Retry-After`.
+- **Tenant Isolation:** Optional `X-Tenant-Id` header (`[a-zA-Z0-9_-]{1,64}`, defaults to `default`) scopes ingestion and vector search via `tenant_id` metadata filters.
+- **Security Headers:** `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control`, `Content-Security-Policy`, and `Strict-Transport-Security` (over HTTPS).
+- **Input & Upload Validation:** `@NotBlank` + `@Size` caps on text DTOs, sanitized filenames, and Apache Tika magic-byte MIME verification against the extension allowlist.
+- **AI Guardrails:**
+  - Prompt-injection pattern detection and configurable blocked terms (`APP_BLOCKED_TERMS`) with Spring AI `SafeGuardAdvisor`.
+  - Optional OpenAI moderation check (`APP_MODERATION_ENABLED=true`).
+  - Automatic PII redaction (emails, SSNs, Luhn-checked card numbers, phone numbers) on inputs, stored chunks, and outputs (`APP_PII_REDACTION_ENABLED=true`).
+  - Delimiter-isolated prompt context (`<context_source>`) with escaped closing tags.
+  - Configurable `topK` (`APP_RAG_TOP_K`, default `5`) and `similarityThreshold` (`APP_RAG_SIMILARITY_THRESHOLD`, default `0.5`).
+  - Citation bounds checks and lightweight lexical groundedness flag (`grounded`).
+- **Centralized Error Handling:** `@RestControllerAdvice` returns structured JSON errors without stack traces.
 
 ## RAG Workflow
 
@@ -352,7 +384,7 @@ The current implementation focuses on:
 - Semantic retrieval.
 - Context-based answer generation.
 
-Advanced features such as authentication, conversation memory, retrieval evaluation, production security and distributed processing are outside the current scope.
+Advanced features such as user accounts/JWT OAuth, conversation memory, retrieval evaluation, malware scanning, TLS termination, and distributed processing are outside the current scope.
 
 ## Author
 
