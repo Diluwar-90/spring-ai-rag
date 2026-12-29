@@ -67,6 +67,10 @@ public class DocumentIngestionService {
 
         List<Document> chunks = chunkingService.splitDocuments(documents);
 
+        for (int i = 0; i < chunks.size(); i++) {
+            chunks.get(i).getMetadata().put("chunk_index", i);
+        }
+
         vectorStore.add(chunks);
 
         return documents.size();

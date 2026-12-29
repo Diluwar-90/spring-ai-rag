@@ -285,7 +285,26 @@ Request:
 }
 ```
 
-Purpose: Retrieve relevant document chunks and generate an answer using OpenAI ChatClient.
+Response:
+
+```json
+{
+  "question": "What is the annual leave policy?",
+  "answer": "Employees receive 20 days of annual leave per year [1].",
+  "citations": [
+    {
+      "sourceNumber": 1,
+      "documentId": "doc-id",
+      "filename": "hr-policy.pdf",
+      "chunkIndex": 0,
+      "score": 0.89,
+      "excerpt": "Employees receive 20 days of annual leave per year..."
+    }
+  ]
+}
+```
+
+Purpose: Retrieve relevant document chunks and generate a grounded answer with inline source citations using OpenAI ChatClient.
 
 ## RAG Workflow
 
@@ -333,7 +352,7 @@ The current implementation focuses on:
 - Semantic retrieval.
 - Context-based answer generation.
 
-Advanced features such as authentication, conversation memory, source citations, retrieval evaluation, production security and distributed processing are outside the current scope.
+Advanced features such as authentication, conversation memory, retrieval evaluation, production security and distributed processing are outside the current scope.
 
 ## Author
 

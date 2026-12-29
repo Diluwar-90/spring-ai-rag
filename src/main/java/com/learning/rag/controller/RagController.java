@@ -2,12 +2,11 @@
 package com.learning.rag.controller;
 
 import com.learning.rag.dto.RagRequest;
+import com.learning.rag.dto.RagResponse;
 import com.learning.rag.service.RagService;
 
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.Map;
 
 @RestController
 @RequestMapping("/api/rag")
@@ -20,16 +19,9 @@ public class RagController {
     }
 
     @PostMapping("/ask")
-    public Map<String, String> askQuestion(
+    public RagResponse askQuestion(
             @Valid @RequestBody RagRequest request) {
 
-        String answer = ragService.askQuestion(
-                request.question()
-        );
-
-        return Map.of(
-                "question", request.question(),
-                "answer", answer
-        );
+        return ragService.askQuestion(request.question());
     }
 }
