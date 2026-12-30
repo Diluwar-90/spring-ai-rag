@@ -7,6 +7,8 @@ import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.repository.DocumentVersionRepository;
 import com.learning.rag.security.TenantContext;
 import org.apache.tika.Tika;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.tika.TikaDocumentReader;
 import org.springframework.ai.vectorstore.VectorStore;
@@ -31,6 +33,8 @@ import java.util.regex.Pattern;
 
 @Service
 public class DocumentIngestionService {
+    private static final Logger log = LoggerFactory.getLogger(DocumentIngestionService.class);
+
     private static final Set<String> ALLOWED_EXTENSIONS =
             Set.of("pdf", "docx", "doc", "txt", "pptx", "ppt");
 
@@ -39,7 +43,7 @@ public class DocumentIngestionService {
 
     private static final Map<String, Set<String>> ALLOWED_MIME_TYPES = Map.of(
             "pdf", Set.of("application/pdf"),
-            "txt", Set.of("text/plain"),
+            "txt", Set.of("text/plain", "text/csv", "text/markdown", "text/x-web-markdown"),
             "doc", Set.of("application/msword", "application/x-tika-msoffice"),
             "docx", Set.of(
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -106,6 +110,9 @@ public class DocumentIngestionService {
         String documentKey = resolveDocumentKey(rawDocumentKey, fileName);
         String contentHash = sha256Hex(fileBytes);
 
+        // Serialize concurrent version updates for the same (tenant_id, document_key)
+        versionRepository.lockDocument(tenantId, documentKey);
+
         // Skip re-embedding if identical content is already the active version
         Optional<DocumentVersion> activeVersion = versionRepository.findActiveVersion(tenantId, documentKey);
         if (activeVersion.isPresent() && activeVersion.get().contentHash().equals(contentHash)) {
@@ -129,11 +136,20 @@ public class DocumentIngestionService {
             }
         };
 
-        TikaDocumentReader reader = new TikaDocumentReader(resource);
-        List<Document> documents = reader.read();
+        List<Document> documents;
+        try {
+            TikaDocumentReader reader = new TikaDocumentReader(resource);
+            documents = reader.read();
+        } catch (RuntimeException ex) {
+            log.warn("Failed to parse uploaded document '{}' (extension={}): {}", fileName, extension, ex.getMessage());
+            throw new IllegalArgumentException(
+                    "Unable to parse document: file may be corrupted or password-protected.");
+        }
 
-        if (documents.isEmpty()) {
-            throw new IllegalArgumentException("No documents found");
+        if (documents == null || documents.isEmpty()
+                || documents.stream().allMatch(doc -> doc.getText() == null || doc.getText().isBlank())) {
+            throw new IllegalArgumentException(
+                    "Document contains no extractable text (file may be empty or scanned/image-only).");
         }
 
         int newVersion = versionRepository.findMaxVersion(tenantId, documentKey) + 1;
@@ -150,11 +166,19 @@ public class DocumentIngestionService {
         });
 
         List<Document> rawChunks = chunkingService.splitDocuments(documents);
+        if (rawChunks == null || rawChunks.isEmpty()) {
+            throw new IllegalArgumentException("Document produced no indexable chunks.");
+        }
+
         List<Document> sanitizedChunks = new ArrayList<>(rawChunks.size());
 
         for (int i = 0; i < rawChunks.size(); i++) {
             Document chunk = rawChunks.get(i);
-            chunk.getMetadata().put("chunk_index", i);
+            String sanitizedText = guardrailService.sanitizeInput(chunk.getText());
+            if (sanitizedText.isBlank()) {
+                continue;
+            }
+            chunk.getMetadata().put("chunk_index", sanitizedChunks.size());
             chunk.getMetadata().put("tenant_id", tenantId);
             chunk.getMetadata().put("filename", fileName);
             chunk.getMetadata().put("document_key", documentKey);
@@ -163,12 +187,15 @@ public class DocumentIngestionService {
             chunk.getMetadata().put("is_active", true);
             chunk.getMetadata().put("uploaded_at", uploadedAt.toString());
 
-            String sanitizedText = guardrailService.sanitizeInput(chunk.getText());
             if (!sanitizedText.equals(chunk.getText())) {
                 sanitizedChunks.add(chunk.mutate().text(sanitizedText).build());
             } else {
                 sanitizedChunks.add(chunk);
             }
+        }
+
+        if (sanitizedChunks.isEmpty()) {
+            throw new IllegalArgumentException("Document produced no indexable chunks after sanitization.");
         }
 
         // Embed & store new version first so old active version remains intact if embedding fails
@@ -222,6 +249,7 @@ public class DocumentIngestionService {
         }
         String tenantId = TenantContext.getTenantId();
         String documentKey = normalizeDocumentKey(rawDocumentKey);
+        versionRepository.lockDocument(tenantId, documentKey);
 
         DocumentVersion target = versionRepository.findVersion(tenantId, documentKey, targetVersion)
                 .orElseThrow(() -> new DocumentNotFoundException(
@@ -246,6 +274,7 @@ public class DocumentIngestionService {
     public void deleteDocument(String rawDocumentKey, boolean purge) {
         String tenantId = TenantContext.getTenantId();
         String documentKey = normalizeDocumentKey(rawDocumentKey);
+        versionRepository.lockDocument(tenantId, documentKey);
 
         List<DocumentVersion> versions = versionRepository.listVersions(tenantId, documentKey);
         if (versions.isEmpty()) {

@@ -10,6 +10,8 @@ public interface DocumentVersionRepository {
 
     void ensureSchema();
 
+    void lockDocument(String tenantId, String documentKey);
+
     Optional<DocumentVersion> findActiveVersion(String tenantId, String documentKey);
 
     Optional<DocumentVersion> findVersion(String tenantId, String documentKey, int version);

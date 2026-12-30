@@ -18,6 +18,11 @@ public class InMemoryDocumentVersionRepository implements DocumentVersionReposit
     }
 
     @Override
+    public void lockDocument(String tenantId, String documentKey) {
+        // No-op in memory
+    }
+
+    @Override
     public Optional<DocumentVersion> findActiveVersion(String tenantId, String documentKey) {
         return store.stream()
                 .filter(v -> v.tenantId().equals(tenantId) && v.documentKey().equals(documentKey) && v.active())

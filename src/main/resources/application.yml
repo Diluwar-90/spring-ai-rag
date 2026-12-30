@@ -1,12 +1,14 @@
 server:
   port: 8080
-  error:
-    include-stacktrace: never
-    include-message: never
 
 spring:
   application:
     name: spring-ai-rag
+
+  web:
+    error:
+      include-stacktrace: never
+      include-message: never
 
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5434/rag_demo}
@@ -15,12 +17,27 @@ spring:
     driver-class-name: org.postgresql.Driver
 
   ai:
+    retry:
+      max-attempts: ${APP_AI_RETRY_MAX_ATTEMPTS:3}
+      backoff:
+        initial-interval: 1s
+        multiplier: 2
+        max-interval: 10s
+      on-http-codes:
+        - 429
+        - 500
+        - 502
+        - 503
+        - 504
     openai:
       api-key: ${OPENAI_API_KEY}
+      timeout: 30s
       chat:
+        timeout: 60s
         options:
           model: gpt-4o-mini
       embedding:
+        timeout: 30s
         options:
           model: text-embedding-3-small
 
@@ -30,7 +47,7 @@ spring:
         index-type: HNSW
         distance-type: COSINE_DISTANCE
         dimensions: 1536
-        max-document-batch-size: 1000
+        max-document-batch-size: 100
 
   servlet:
     multipart:

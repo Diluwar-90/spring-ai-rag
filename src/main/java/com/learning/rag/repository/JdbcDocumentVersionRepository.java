@@ -53,6 +53,12 @@ public class JdbcDocumentVersionRepository implements DocumentVersionRepository 
     }
 
     @Override
+    public void lockDocument(String tenantId, String documentKey) {
+        String lockKey = tenantId + ":" + documentKey;
+        jdbcTemplate.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", Object.class, lockKey);
+    }
+
+    @Override
     public Optional<DocumentVersion> findActiveVersion(String tenantId, String documentKey) {
         List<DocumentVersion> results = jdbcTemplate.query("""
                 SELECT tenant_id, document_key, version, filename, content_hash, chunk_count, is_active, uploaded_at
