@@ -5,6 +5,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
+import java.util.Map;
+
 public record RagRequest(
 
         @NotBlank(message = "Question cannot be empty")
@@ -15,10 +17,16 @@ public record RagRequest(
         String documentKey,
 
         @Positive(message = "version must be a positive integer")
-        Integer version
+        Integer version,
+
+        Map<String, String> filters
 
 ) {
     public RagRequest(String question) {
-        this(question, null, null);
+        this(question, null, null, null);
+    }
+
+    public RagRequest(String question, String documentKey, Integer version) {
+        this(question, documentKey, version, null);
     }
 }

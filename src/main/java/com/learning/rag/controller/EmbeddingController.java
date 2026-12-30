@@ -37,7 +37,7 @@ public class EmbeddingController {
 
     @PostMapping("/search")
     public List<Document> getEmbeddingVector(@Valid @RequestBody EmbeddingRequest request) {
-        return embeddingService.searchSimilarText(request.text());
+        return embeddingService.searchSimilarText(request.text(), request.filters());
     }
 
 }

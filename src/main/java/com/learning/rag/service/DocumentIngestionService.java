@@ -5,6 +5,7 @@ import com.learning.rag.dto.DocumentVersion;
 import com.learning.rag.exception.DocumentNotFoundException;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.repository.DocumentVersionRepository;
+import com.learning.rag.retrieval.MetadataFilterValidator;
 import com.learning.rag.scalability.RagCacheService;
 import com.learning.rag.security.TenantContext;
 import org.apache.tika.Tika;
@@ -87,9 +88,19 @@ public class DocumentIngestionService {
 
     @Transactional
     public DocumentUploadResponse uploadDocument(MultipartFile file, String rawDocumentKey) throws IOException {
+        return uploadDocument(file, rawDocumentKey, Map.of());
+    }
+
+    @Transactional
+    public DocumentUploadResponse uploadDocument(
+            MultipartFile file,
+            String rawDocumentKey,
+            Map<String, String> rawCustomMetadata) throws IOException {
         if (file.isEmpty()) {
             throw new IllegalArgumentException("File is empty");
         }
+
+        Map<String, String> customMetadata = MetadataFilterValidator.sanitizeCustomMetadata(rawCustomMetadata);
 
         String fileName = guardrailService.sanitizeFilename(file.getOriginalFilename());
 
@@ -167,6 +178,7 @@ public class DocumentIngestionService {
             document.getMetadata().put("content_hash", contentHash);
             document.getMetadata().put("is_active", true);
             document.getMetadata().put("uploaded_at", uploadedAt.toString());
+            document.getMetadata().putAll(customMetadata);
         });
 
         List<Document> rawChunks = chunkingService.splitDocuments(documents);
@@ -190,6 +202,7 @@ public class DocumentIngestionService {
             chunk.getMetadata().put("content_hash", contentHash);
             chunk.getMetadata().put("is_active", true);
             chunk.getMetadata().put("uploaded_at", uploadedAt.toString());
+            chunk.getMetadata().putAll(customMetadata);
 
             if (!sanitizedText.equals(chunk.getText())) {
                 sanitizedChunks.add(chunk.mutate().text(sanitizedText).build());

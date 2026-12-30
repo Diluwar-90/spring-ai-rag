@@ -11,6 +11,8 @@ import com.learning.rag.exception.GuardrailViolationException;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.prompt.PromptManager;
 import com.learning.rag.resilience.AiCircuitBreaker;
+import com.learning.rag.retrieval.HybridRetrievalService;
+import com.learning.rag.retrieval.MetadataFilterValidator;
 import com.learning.rag.scalability.RagCacheService;
 import com.learning.rag.security.TenantContext;
 import org.slf4j.Logger;
@@ -22,9 +24,6 @@ import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.document.Document;
-import org.springframework.ai.vectorstore.SearchRequest;
-import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -56,7 +55,7 @@ public class RagService {
     private static final Pattern VALID_DOCUMENT_KEY_PATTERN = Pattern.compile("^[a-zA-Z0-9._-]{1,160}$");
 
     private final ChatClient chatClient;
-    private final VectorStore vectorStore;
+    private final HybridRetrievalService hybridRetrievalService;
     private final GuardrailService guardrailService;
     private final AppGuardrailProperties guardrailProperties;
     private final PromptManager promptManager;
@@ -66,7 +65,7 @@ public class RagService {
 
     public RagService(
             ChatClient.Builder chatClientBuilder,
-            VectorStore vectorStore,
+            HybridRetrievalService hybridRetrievalService,
             GuardrailService guardrailService,
             AppGuardrailProperties guardrailProperties,
             PromptManager promptManager,
@@ -92,7 +91,7 @@ public class RagService {
             this.chatClient = chatClientBuilder.build();
         }
 
-        this.vectorStore = vectorStore;
+        this.hybridRetrievalService = hybridRetrievalService;
         this.guardrailService = guardrailService;
         this.guardrailProperties = guardrailProperties;
         this.promptManager = promptManager;
@@ -102,23 +101,34 @@ public class RagService {
     }
 
     public RagResponse askQuestion(String question) {
-        return askQuestion(question, null, null);
+        return askQuestion(question, null, null, null);
     }
 
     public RagResponse askQuestion(String question, String rawDocumentKey, Integer version) {
+        return askQuestion(question, rawDocumentKey, version, null);
+    }
+
+    public RagResponse askQuestion(
+            String question,
+            String rawDocumentKey,
+            Integer version,
+            Map<String, String> rawFilters) {
         String promptVersion = promptManager.getActiveVersion();
         String tenantId = TenantContext.getTenantId();
         String normalizedKey = validateAndNormalizeDocumentKey(rawDocumentKey, version);
+        Map<String, String> filters = MetadataFilterValidator.sanitizeQueryFilters(rawFilters);
+        String cacheDocScope = buildCacheDocScope(normalizedKey, filters);
 
         guardrailService.validateUserInput(question);
         String sanitizedQuestion = guardrailService.sanitizeInput(question);
 
-        var cached = ragCacheService.get(tenantId, promptVersion, normalizedKey, version, sanitizedQuestion);
+        var cached = ragCacheService.get(tenantId, promptVersion, cacheDocScope, version, sanitizedQuestion);
         if (cached.isPresent()) {
             return cached.get();
         }
 
-        PreparedRagContext prepared = prepareContextAfterValidation(sanitizedQuestion, tenantId, normalizedKey, version);
+        PreparedRagContext prepared = prepareContextAfterValidation(
+                sanitizedQuestion, tenantId, normalizedKey, version, filters);
 
         if (prepared.allCitations().isEmpty()) {
             return new RagResponse(prepared.sanitizedQuestion(), NO_RESULTS_MESSAGE, List.of(), true, promptVersion, null);
@@ -144,12 +154,20 @@ public class RagService {
 
         RagResponse response = new RagResponse(
                 prepared.sanitizedQuestion(), safeAnswer, citedSources, grounded, promptVersion, usage);
-        ragCacheService.put(tenantId, promptVersion, normalizedKey, version, sanitizedQuestion, response);
+        ragCacheService.put(tenantId, promptVersion, cacheDocScope, version, sanitizedQuestion, response);
         return response;
     }
 
     public SseEmitter streamQuestion(String question, String rawDocumentKey, Integer version) {
-        PreparedRagContext prepared = prepareContext(question, rawDocumentKey, version);
+        return streamQuestion(question, rawDocumentKey, version, null);
+    }
+
+    public SseEmitter streamQuestion(
+            String question,
+            String rawDocumentKey,
+            Integer version,
+            Map<String, String> rawFilters) {
+        PreparedRagContext prepared = prepareContext(question, rawDocumentKey, version, rawFilters);
         String promptVersion = promptManager.getActiveVersion();
         SseEmitter emitter = new SseEmitter(promptProperties.getStreamTimeoutMillis());
 
@@ -241,11 +259,23 @@ public class RagService {
         return emitter;
     }
 
-    private PreparedRagContext prepareContext(String question, String rawDocumentKey, Integer version) {
+    private PreparedRagContext prepareContext(
+            String question,
+            String rawDocumentKey,
+            Integer version,
+            Map<String, String> rawFilters) {
         String normalizedDocumentKey = validateAndNormalizeDocumentKey(rawDocumentKey, version);
+        Map<String, String> filters = MetadataFilterValidator.sanitizeQueryFilters(rawFilters);
         guardrailService.validateUserInput(question);
         String sanitizedQuestion = guardrailService.sanitizeInput(question);
-        return prepareContextAfterValidation(sanitizedQuestion, TenantContext.getTenantId(), normalizedDocumentKey, version);
+        return prepareContextAfterValidation(
+                sanitizedQuestion, TenantContext.getTenantId(), normalizedDocumentKey, version, filters);
+    }
+
+    private String buildCacheDocScope(String normalizedKey, Map<String, String> filters) {
+        String docPart = normalizedKey == null ? "*" : normalizedKey;
+        String filterPart = MetadataFilterValidator.canonicalFilterKey(filters);
+        return filterPart.isEmpty() ? docPart : docPart + "|" + filterPart;
     }
 
     private String validateAndNormalizeDocumentKey(String rawDocumentKey, Integer version) {
@@ -263,28 +293,13 @@ public class RagService {
     }
 
     private PreparedRagContext prepareContextAfterValidation(
-            String sanitizedQuestion, String tenantId, String normalizedDocumentKey, Integer version) {
-        FilterExpressionBuilder fb = new FilterExpressionBuilder();
-        FilterExpressionBuilder.Op filter = fb.eq("tenant_id", tenantId);
-
-        if (normalizedDocumentKey != null) {
-            filter = fb.and(filter, fb.eq("document_key", normalizedDocumentKey));
-        }
-
-        if (version != null) {
-            filter = fb.and(filter, fb.eq("version", version));
-        } else {
-            filter = fb.and(filter, fb.eq("is_active", true));
-        }
-
-        SearchRequest searchRequest = SearchRequest.builder()
-                .query(sanitizedQuestion)
-                .topK(guardrailProperties.getTopK())
-                .similarityThreshold(guardrailProperties.getSimilarityThreshold())
-                .filterExpression(filter.build())
-                .build();
-
-        List<Document> retrievedDocuments = vectorStore.similaritySearch(searchRequest);
+            String sanitizedQuestion,
+            String tenantId,
+            String normalizedDocumentKey,
+            Integer version,
+            Map<String, String> filters) {
+        List<Document> retrievedDocuments = hybridRetrievalService.retrieve(
+                sanitizedQuestion, tenantId, normalizedDocumentKey, version, filters);
         if (retrievedDocuments.isEmpty()) {
             return new PreparedRagContext(sanitizedQuestion, "", List.of(), List.of());
         }

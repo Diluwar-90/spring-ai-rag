@@ -2,6 +2,7 @@ package com.learning.rag.service;
 
 import com.learning.rag.config.AppGuardrailProperties;
 import com.learning.rag.config.AppPromptProperties;
+import com.learning.rag.config.AppRetrievalProperties;
 import com.learning.rag.config.AppScalabilityProperties;
 import com.learning.rag.dto.Citation;
 import com.learning.rag.dto.RagResponse;
@@ -10,6 +11,9 @@ import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.guardrail.PiiRedactor;
 import com.learning.rag.prompt.PromptManager;
 import com.learning.rag.resilience.AiCircuitBreaker;
+import com.learning.rag.retrieval.HybridRetrievalService;
+import com.learning.rag.retrieval.KeywordSearchRepository;
+import com.learning.rag.retrieval.RerankerService;
 import com.learning.rag.scalability.InMemoryRagCacheService;
 import com.learning.rag.security.TenantContext;
 import org.junit.jupiter.api.AfterEach;
@@ -82,9 +86,15 @@ class RagServiceTest {
         GuardrailService guardrailService = new GuardrailService(props, new PiiRedactor(), moderationProvider);
         PromptManager promptManager = new PromptManager(promptProperties);
         AppScalabilityProperties scalabilityProperties = new AppScalabilityProperties();
+        AppRetrievalProperties retrievalProperties = new AppRetrievalProperties();
+        retrievalProperties.setHybridEnabled(false);
+        retrievalProperties.setRerankerMode("none");
+        KeywordSearchRepository keywordRepo = mock(KeywordSearchRepository.class);
+        HybridRetrievalService hybridRetrievalService = new HybridRetrievalService(
+                vectorStore, keywordRepo, new RerankerService(retrievalProperties), props, retrievalProperties);
         ragService = new RagService(
                 builder,
-                vectorStore,
+                hybridRetrievalService,
                 guardrailService,
                 props,
                 promptManager,

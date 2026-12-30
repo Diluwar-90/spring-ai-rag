@@ -32,7 +32,7 @@ class RagControllerTest {
                 "v1",
                 new UsageInfo(100, 15, 115, "gpt-4o-mini")
         );
-        when(ragService.askQuestion("What is the leave policy?", "hr-policy", 2)).thenReturn(ragResponse);
+        when(ragService.askQuestion("What is the leave policy?", "hr-policy", 2, null)).thenReturn(ragResponse);
 
         MockMvc mockMvc = MockMvcBuilders.standaloneSetup(new RagController(ragService))
                 .setControllerAdvice(new GlobalExceptionHandler())

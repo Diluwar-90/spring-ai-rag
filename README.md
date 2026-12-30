@@ -270,9 +270,12 @@ Purpose: Extract document content, split it into chunks, redact PII, and store e
 - **POST** `/api/documents/{documentKey}/rollback/{version}` — Deactivate the current version and reactivate an older version.
 - **DELETE** `/api/documents/{documentKey}` — Soft-deactivate a document (keeps history for rollback). Pass `?purge=true` to permanently delete chunks and version history.
 
-### Scalability Stack (Redis, Kafka, Caching, Circuit Breaker)
+### Scalability & Advanced Retrieval Stack (Redis, Kafka, Hybrid Search, Reranking)
 
-- **Redis** (`APP_REDIS_ENABLED=true`, `REDIS_HOST`, `REDIS_PORT`): Distributed rate limiting across app instances and tenant/version-scoped RAG answer caching with O(1) epoch invalidation on upload/rollback/delete (graceful in-memory fallback if Redis is unreachable).
+- **Hybrid Search + RRF:** Combines dense pgvector cosine similarity with PostgreSQL full-text search (`websearch_to_tsquery` + GIN index from `init/05-hybrid-search.sql`) via weighted Reciprocal Rank Fusion (`APP_RETRIEVAL_HYBRID_ENABLED=true`, `APP_RETRIEVAL_CANDIDATE_TOP_K=20`, `APP_RETRIEVAL_RRF_K=60`).
+- **Custom Metadata Filters:** Upload documents with optional `metadata` JSON (sanitized, reserved keys blocked) and filter queries via optional `filters` map on `POST /api/rag/ask`, `/ask/stream`, and `/api/embeddings/search`.
+- **Reranking:** Over-fetched candidates are reranked via `RerankerService` (`APP_RETRIEVAL_RERANKER_MODE=lexical|none`, combining fused RRF score, query-term coverage, and exact-phrase boost).
+- **Redis** (`APP_REDIS_ENABLED=true`, `REDIS_HOST`, `REDIS_PORT`): Distributed rate limiting across app instances and tenant/version/filter-scoped RAG answer caching with O(1) epoch invalidation on upload/rollback/delete (graceful in-memory fallback if Redis is unreachable).
 - **Kafka** (`APP_KAFKA_ENABLED=true`, `KAFKA_BOOTSTRAP_SERVERS`): Async ingestion pipeline with retries (`APP_KAFKA_MAX_RETRIES=3`) and DLT (`rag.document.ingestion.dlt`), tracked in PostgreSQL `ingestion_jobs` (`init/04-ingestion-jobs.sql`).
 - **Circuit Breaker:** Fails fast with `503 Service Unavailable` after `APP_CIRCUIT_BREAKER_THRESHOLD` (default `5`) consecutive AI failures and auto-probes after `APP_CIRCUIT_BREAKER_OPEN_SECONDS` (default `30s`).
 - **HikariCP Pool Tuning:** Configured via `DB_POOL_MAX_SIZE` (default `10`) and `DB_POOL_MIN_IDLE` (default `2`).

@@ -1,14 +1,13 @@
 package com.learning.rag.service;
 
-import com.learning.rag.config.AppGuardrailProperties;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.resilience.AiCircuitBreaker;
+import com.learning.rag.retrieval.HybridRetrievalService;
+import com.learning.rag.retrieval.MetadataFilterValidator;
 import com.learning.rag.security.TenantContext;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
-import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -19,20 +18,20 @@ public class EmbeddingService {
     private final EmbeddingModel embeddingModel;
     private final VectorStore vectorStore;
     private final GuardrailService guardrailService;
-    private final AppGuardrailProperties guardrailProperties;
     private final AiCircuitBreaker circuitBreaker;
+    private final HybridRetrievalService hybridRetrievalService;
 
     public EmbeddingService(
             EmbeddingModel embeddingModel,
             VectorStore vectorStore,
             GuardrailService guardrailService,
-            AppGuardrailProperties guardrailProperties,
-            AiCircuitBreaker circuitBreaker) {
+            AiCircuitBreaker circuitBreaker,
+            HybridRetrievalService hybridRetrievalService) {
         this.embeddingModel = embeddingModel;
         this.vectorStore = vectorStore;
         this.guardrailService = guardrailService;
-        this.guardrailProperties = guardrailProperties;
         this.circuitBreaker = circuitBreaker;
+        this.hybridRetrievalService = hybridRetrievalService;
     }
 
     public int generateEmbeddingVector(String text) {
@@ -54,19 +53,13 @@ public class EmbeddingService {
     }
 
     public List<Document> searchSimilarText(String query) {
+        return searchSimilarText(query, null);
+    }
+
+    public List<Document> searchSimilarText(String query, Map<String, String> rawFilters) {
         guardrailService.validateUserInput(query);
         String sanitized = guardrailService.sanitizeInput(query);
-        String tenantId = TenantContext.getTenantId();
-        FilterExpressionBuilder fb = new FilterExpressionBuilder();
-        SearchRequest searchRequest = SearchRequest.builder()
-                .query(sanitized)
-                .topK(guardrailProperties.getTopK())
-                .similarityThreshold(guardrailProperties.getSimilarityThreshold())
-                .filterExpression(fb.and(
-                        fb.eq("tenant_id", tenantId),
-                        fb.eq("is_active", true)
-                ).build())
-                .build();
-        return vectorStore.similaritySearch(searchRequest);
+        Map<String, String> filters = MetadataFilterValidator.sanitizeQueryFilters(rawFilters);
+        return hybridRetrievalService.retrieve(sanitized, TenantContext.getTenantId(), null, null, filters);
     }
 }

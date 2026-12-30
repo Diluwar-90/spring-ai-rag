@@ -3,6 +3,7 @@ package com.learning.rag;
 import com.learning.rag.audit.AuditService;
 import com.learning.rag.config.AppGuardrailProperties;
 import com.learning.rag.config.AppPromptProperties;
+import com.learning.rag.config.AppRetrievalProperties;
 import com.learning.rag.config.AppScalabilityProperties;
 import com.learning.rag.config.AppSecurityProperties;
 import com.learning.rag.controller.AuditLogController;
@@ -18,6 +19,9 @@ import com.learning.rag.repository.InMemoryAuditLogRepository;
 import com.learning.rag.repository.InMemoryDocumentVersionRepository;
 import com.learning.rag.repository.InMemoryIngestionJobRepository;
 import com.learning.rag.resilience.AiCircuitBreaker;
+import com.learning.rag.retrieval.HybridRetrievalService;
+import com.learning.rag.retrieval.KeywordSearchRepository;
+import com.learning.rag.retrieval.RerankerService;
 import com.learning.rag.scalability.InMemoryRagCacheService;
 import com.learning.rag.scalability.InMemoryRateLimiterService;
 import com.learning.rag.security.JwtVerifier;
@@ -127,10 +131,16 @@ class SecurityAndGuardrailsIntegrationTest {
         scalabilityProperties.getKafka().setEnabled(false);
         InMemoryRagCacheService ragCacheService = new InMemoryRagCacheService(scalabilityProperties.getCache());
         AiCircuitBreaker circuitBreaker = new AiCircuitBreaker(scalabilityProperties);
+        AppRetrievalProperties retrievalProperties = new AppRetrievalProperties();
+        retrievalProperties.setHybridEnabled(false);
+        retrievalProperties.setRerankerMode("none");
+        KeywordSearchRepository keywordRepo = mock(KeywordSearchRepository.class);
+        HybridRetrievalService hybridRetrievalService = new HybridRetrievalService(
+                vectorStore, keywordRepo, new RerankerService(retrievalProperties), guardrailProperties, retrievalProperties);
 
         RagService ragService = new RagService(
                 chatClientBuilder,
-                vectorStore,
+                hybridRetrievalService,
                 guardrailService,
                 guardrailProperties,
                 promptManager,
@@ -153,7 +163,7 @@ class SecurityAndGuardrailsIntegrationTest {
                 guardrailService);
 
         EmbeddingService embeddingService = new EmbeddingService(
-                embeddingModel, vectorStore, guardrailService, guardrailProperties, circuitBreaker);
+                embeddingModel, vectorStore, guardrailService, circuitBreaker, hybridRetrievalService);
 
         InMemoryAuditLogRepository auditLogRepository = new InMemoryAuditLogRepository();
         AuditService auditService = new AuditService(auditLogRepository);

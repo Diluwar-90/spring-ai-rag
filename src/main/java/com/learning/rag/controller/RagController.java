@@ -27,7 +27,8 @@ public class RagController {
         return ragService.askQuestion(
                 request.question(),
                 request.documentKey(),
-                request.version()
+                request.version(),
+                request.filters()
         );
     }
 
@@ -38,7 +39,8 @@ public class RagController {
         return ragService.streamQuestion(
                 request.question(),
                 request.documentKey(),
-                request.version()
+                request.version(),
+                request.filters()
         );
     }
 }

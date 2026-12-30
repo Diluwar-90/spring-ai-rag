@@ -127,6 +127,13 @@ app:
       enabled: ${APP_CIRCUIT_BREAKER_ENABLED:true}
       failure-threshold: ${APP_CIRCUIT_BREAKER_THRESHOLD:5}
       open-duration-seconds: ${APP_CIRCUIT_BREAKER_OPEN_SECONDS:30}
+  retrieval:
+    hybrid-enabled: ${APP_RETRIEVAL_HYBRID_ENABLED:true}
+    candidate-top-k: ${APP_RETRIEVAL_CANDIDATE_TOP_K:20}
+    rrf-k: ${APP_RETRIEVAL_RRF_K:60}
+    vector-weight: ${APP_RETRIEVAL_VECTOR_WEIGHT:1.0}
+    keyword-weight: ${APP_RETRIEVAL_KEYWORD_WEIGHT:1.0}
+    reranker-mode: ${APP_RETRIEVAL_RERANKER_MODE:lexical}
 
 logging:
   level:
