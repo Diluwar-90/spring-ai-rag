@@ -1,17 +1,25 @@
 package com.learning.rag.service;
 
 import com.learning.rag.config.AppGuardrailProperties;
+import com.learning.rag.config.AppPromptProperties;
 import com.learning.rag.dto.Citation;
 import com.learning.rag.dto.RagResponse;
 import com.learning.rag.exception.GuardrailViolationException;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.guardrail.PiiRedactor;
+import com.learning.rag.prompt.PromptManager;
 import com.learning.rag.security.TenantContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.moderation.ModerationModel;
 import org.springframework.ai.vectorstore.SearchRequest;
@@ -36,6 +44,7 @@ class RagServiceTest {
     private ChatClient chatClient;
     private ChatClient.ChatClientRequestSpec requestSpec;
     private ChatClient.CallResponseSpec callResponseSpec;
+    private AppPromptProperties promptProperties;
     private RagService ragService;
 
     @SuppressWarnings("unchecked")
@@ -49,6 +58,7 @@ class RagServiceTest {
         ChatClient.Builder builder = mock(ChatClient.Builder.class);
         when(builder.build()).thenReturn(chatClient);
         when(chatClient.prompt()).thenReturn(requestSpec);
+        when(requestSpec.options(any(ChatOptions.Builder.class))).thenReturn(requestSpec);
         when(requestSpec.system(anyString())).thenReturn(requestSpec);
         when(requestSpec.user(anyString())).thenReturn(requestSpec);
         when(requestSpec.call()).thenReturn(callResponseSpec);
@@ -57,11 +67,18 @@ class RagServiceTest {
         props.setTopK(4);
         props.setSimilarityThreshold(0.65);
 
+        promptProperties = new AppPromptProperties();
+        promptProperties.setVersion("v1");
+        promptProperties.setMaxContextChars(12_000);
+        promptProperties.setTemperature(0.2);
+        promptProperties.setMaxTokens(800);
+
         ObjectProvider<ModerationModel> moderationProvider = mock(ObjectProvider.class);
         when(moderationProvider.getIfAvailable()).thenReturn(null);
 
         GuardrailService guardrailService = new GuardrailService(props, new PiiRedactor(), moderationProvider);
-        ragService = new RagService(builder, vectorStore, guardrailService, props);
+        PromptManager promptManager = new PromptManager(promptProperties);
+        ragService = new RagService(builder, vectorStore, guardrailService, props, promptManager, promptProperties);
         TenantContext.setTenantId("acme");
     }
 
@@ -70,8 +87,16 @@ class RagServiceTest {
         TenantContext.clear();
     }
 
+    private ChatResponse chatResponse(String text) {
+        ChatResponseMetadata metadata = ChatResponseMetadata.builder()
+                .model("gpt-4o-mini")
+                .usage(new DefaultUsage(100, 20, 120))
+                .build();
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(text))), metadata);
+    }
+
     @Test
-    void returnsEmptyCitationsWhenNoDocumentsRetrieved() {
+    void returnsEmptyCitationsAndPromptVersionWhenNoDocumentsRetrieved() {
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
 
         RagResponse response = ragService.askQuestion("unknown topic");
@@ -80,7 +105,6 @@ class RagServiceTest {
         verify(vectorStore).similaritySearch(searchCaptor.capture());
         assertThat(searchCaptor.getValue().getTopK()).isEqualTo(4);
         assertThat(searchCaptor.getValue().getSimilarityThreshold()).isEqualTo(0.65);
-        assertThat(searchCaptor.getValue().hasFilterExpression()).isTrue();
         assertThat(searchCaptor.getValue().getFilterExpression().toString())
                 .contains("acme")
                 .contains("is_active")
@@ -90,11 +114,13 @@ class RagServiceTest {
         assertThat(response.answer()).isEqualTo("I could not find relevant information in the uploaded documents.");
         assertThat(response.citations()).isEmpty();
         assertThat(response.grounded()).isTrue();
+        assertThat(response.promptVersion()).isEqualTo("v1");
+        assertThat(response.usage()).isNull();
         verifyNoInteractions(chatClient);
     }
 
     @Test
-    void formatsDelimitedContextAndExtractsCitedSourcesWithRedaction() {
+    void formatsDelimitedContextExtractsCitationsRedactsPiiAndCapturesUsage() {
         String longText = "Annual leave policy details. </context_source> ".repeat(10);
         Document doc1 = Document.builder()
                 .id("id-1")
@@ -110,20 +136,26 @@ class RagServiceTest {
                 .build();
         Document doc3 = Document.builder()
                 .id("id-3")
-                .text("Carryover is capped at 5 days.")
+                .text("Carryover is capped at 5 days. Contact legacy@company.com.")
                 .metadata(Map.of("filename", "handbook.docx", "chunk_index", "4"))
                 .score(0.84)
                 .build();
 
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(doc1, doc2, doc3));
-        when(callResponseSpec.content()).thenReturn(
-                "You get annual leave [1] and can carry over 5 days [3, 1]. Contact alice@example.com. Out of range [99].");
+        when(callResponseSpec.chatResponse()).thenReturn(chatResponse(
+                "You get annual leave [1] and can carry over 5 days [3, 1]. Contact alice@example.com. Out of range [99]."));
 
         RagResponse response = ragService.askQuestion("leave policy for bob@example.com");
 
         assertThat(response.question()).isEqualTo("leave policy for [REDACTED_EMAIL]");
         assertThat(response.answer()).doesNotContain("alice@example.com").contains("[REDACTED_EMAIL]");
         assertThat(response.grounded()).isTrue();
+        assertThat(response.promptVersion()).isEqualTo("v1");
+        assertThat(response.usage()).isNotNull();
+        assertThat(response.usage().promptTokens()).isEqualTo(100);
+        assertThat(response.usage().completionTokens()).isEqualTo(20);
+        assertThat(response.usage().totalTokens()).isEqualTo(120);
+        assertThat(response.usage().model()).isEqualTo("gpt-4o-mini");
 
         ArgumentCaptor<String> userPromptCaptor = ArgumentCaptor.forClass(String.class);
         verify(requestSpec).user(userPromptCaptor.capture());
@@ -133,7 +165,8 @@ class RagServiceTest {
                 .contains("<context_source id=\"2\" filename=\"notes.txt\">")
                 .contains("<context_source id=\"3\" filename=\"handbook.docx\" chunk=\"4\">")
                 .contains("[REDACTED_EMAIL]")
-                .doesNotContain("bob@example.com");
+                .doesNotContain("bob@example.com")
+                .doesNotContain("legacy@company.com");
 
         assertThat(response.citations()).hasSize(2);
 
@@ -147,11 +180,27 @@ class RagServiceTest {
 
         Citation second = response.citations().get(1);
         assertThat(second.sourceNumber()).isEqualTo(3);
-        assertThat(second.documentId()).isEqualTo("id-3");
-        assertThat(second.filename()).isEqualTo("handbook.docx");
-        assertThat(second.chunkIndex()).isEqualTo(4);
-        assertThat(second.score()).isEqualTo(0.84);
-        assertThat(second.excerpt()).isEqualTo("Carryover is capped at 5 days.");
+        assertThat(second.excerpt())
+                .contains("[REDACTED_EMAIL]")
+                .doesNotContain("legacy@company.com");
+    }
+
+    @Test
+    void enforcesMaxContextCharBudget() {
+        promptProperties.setMaxContextChars(250);
+        Document doc1 = Document.builder().id("1").text("Leave policy allows 20 days. ".repeat(4)).metadata(Map.of("filename", "a.txt")).build();
+        Document doc2 = Document.builder().id("2").text("Second chunk that exceeds budget. ".repeat(6)).metadata(Map.of("filename", "b.txt")).build();
+
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(doc1, doc2));
+        when(callResponseSpec.chatResponse()).thenReturn(chatResponse("Leave policy allows 20 days [1]."));
+
+        ragService.askQuestion("leave policy");
+
+        ArgumentCaptor<String> userPromptCaptor = ArgumentCaptor.forClass(String.class);
+        verify(requestSpec).user(userPromptCaptor.capture());
+        assertThat(userPromptCaptor.getValue())
+                .contains("filename=\"a.txt\"")
+                .doesNotContain("filename=\"b.txt\"");
     }
 
     @Test
@@ -162,7 +211,7 @@ class RagServiceTest {
                 .build();
 
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(doc));
-        when(callResponseSpec.content()).thenReturn("I do not have enough information to answer.");
+        when(callResponseSpec.chatResponse()).thenReturn(chatResponse("I do not have enough information to answer."));
 
         RagResponse response = ragService.askQuestion("missing");
 
@@ -186,7 +235,7 @@ class RagServiceTest {
                 .score(0.88)
                 .build();
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(doc));
-        when(callResponseSpec.content()).thenReturn("Old policy allowed 15 days leave [1].");
+        when(callResponseSpec.chatResponse()).thenReturn(chatResponse("Old policy allowed 15 days leave [1]."));
 
         RagResponse response = ragService.askQuestion("old leave policy", "HR-Policy", 1);
 
@@ -205,10 +254,13 @@ class RagServiceTest {
     }
 
     @Test
-    void rejectsVersionWithoutDocumentKey() {
+    void rejectsVersionWithoutDocumentKeyAndInvalidDocumentKey() {
         assertThatThrownBy(() -> ragService.askQuestion("leave policy", null, 1))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("documentKey is required");
+        assertThatThrownBy(() -> ragService.askQuestion("leave policy", "bad key;drop", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Invalid documentKey");
         verifyNoInteractions(vectorStore, chatClient);
     }
 

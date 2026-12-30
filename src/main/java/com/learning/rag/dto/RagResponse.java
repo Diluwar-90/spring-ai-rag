@@ -6,7 +6,9 @@ public record RagResponse(
         String question,
         String answer,
         List<Citation> citations,
-        boolean grounded
+        boolean grounded,
+        String promptVersion,
+        UsageInfo usage
 ) {
 }
 

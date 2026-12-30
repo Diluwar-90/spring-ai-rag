@@ -68,6 +68,12 @@ app:
     prompt-injection-check-enabled: ${APP_PROMPT_INJECTION_CHECK_ENABLED:true}
     moderation-enabled: ${APP_MODERATION_ENABLED:false}
     blocked-terms: ${APP_BLOCKED_TERMS:}
+  prompts:
+    version: ${APP_PROMPT_VERSION:v1}
+    max-context-chars: ${APP_PROMPT_MAX_CONTEXT_CHARS:12000}
+    temperature: ${APP_PROMPT_TEMPERATURE:0.2}
+    max-tokens: ${APP_PROMPT_MAX_TOKENS:800}
+    stream-timeout-millis: ${APP_STREAM_TIMEOUT_MILLIS:120000}
 
 logging:
   level:

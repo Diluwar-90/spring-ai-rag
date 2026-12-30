@@ -315,11 +315,29 @@ Response:
       "excerpt": "Employees receive 20 days of annual leave per year..."
     }
   ],
-  "grounded": true
+  "grounded": true,
+  "promptVersion": "v1",
+  "usage": {
+    "promptTokens": 120,
+    "completionTokens": 18,
+    "totalTokens": 138,
+    "model": "gpt-4o-mini"
+  }
 }
 ```
 
-Purpose: Retrieve relevant document chunks and generate a grounded answer with inline source citations using OpenAI ChatClient.
+Purpose: Retrieve relevant document chunks and generate a grounded answer with inline source citations, prompt version, and token usage metadata using OpenAI ChatClient.
+
+### 7. Stream RAG Answer (SSE)
+
+**POST** `/api/rag/ask/stream`
+
+Accepts the same JSON body as `/api/rag/ask` and responds with `text/event-stream`:
+- `event: token` — streamed answer text chunks (with rolling PII redaction when enabled)
+- `event: metadata` — final JSON event containing `question`, `citations`, `grounded`, `promptVersion`, and `done: true`
+- `event: error` — emitted on generation or output-guardrail failure
+
+Prompt templates are externalized under `src/main/resources/prompts/` (`rag-system-v1.st`, `rag-user-v1.st`) and configured via `APP_PROMPT_VERSION`, `APP_PROMPT_MAX_CONTEXT_CHARS`, `APP_PROMPT_TEMPERATURE`, and `APP_PROMPT_MAX_TOKENS`.
 
 ## Guardrails and Security
 

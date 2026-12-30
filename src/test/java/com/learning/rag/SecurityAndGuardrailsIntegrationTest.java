@@ -1,6 +1,7 @@
 package com.learning.rag;
 
 import com.learning.rag.config.AppGuardrailProperties;
+import com.learning.rag.config.AppPromptProperties;
 import com.learning.rag.config.AppSecurityProperties;
 import com.learning.rag.controller.DocumentUploadController;
 import com.learning.rag.controller.EmbeddingController;
@@ -8,6 +9,7 @@ import com.learning.rag.controller.RagController;
 import com.learning.rag.exception.GlobalExceptionHandler;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.guardrail.PiiRedactor;
+import com.learning.rag.prompt.PromptManager;
 import com.learning.rag.repository.InMemoryDocumentVersionRepository;
 import com.learning.rag.security.SecurityFilter;
 import com.learning.rag.security.TenantContext;
@@ -19,13 +21,16 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.chat.client.ChatClient;
+import reactor.core.publisher.Flux;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.moderation.ModerationModel;
@@ -53,12 +58,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import org.springframework.test.web.servlet.MvcResult;
 
 class SecurityAndGuardrailsIntegrationTest {
 
@@ -100,8 +108,10 @@ class SecurityAndGuardrailsIntegrationTest {
         // Use real ChatClient.Builder backed by mocked ChatModel to verify SafeGuardAdvisor wiring end-to-end
         when(chatModel.getOptions()).thenReturn(ChatOptions.builder().build());
         ChatClient.Builder chatClientBuilder = ChatClient.builder(chatModel);
+        AppPromptProperties promptProperties = new AppPromptProperties();
+        PromptManager promptManager = new PromptManager(promptProperties);
         RagService ragService = new RagService(
-                chatClientBuilder, vectorStore, guardrailService, guardrailProperties);
+                chatClientBuilder, vectorStore, guardrailService, guardrailProperties, promptManager, promptProperties);
 
         DocumentChunkingService chunkingService = new DocumentChunkingService();
         InMemoryDocumentVersionRepository versionRepository = new InMemoryDocumentVersionRepository();
@@ -159,9 +169,13 @@ class SecurityAndGuardrailsIntegrationTest {
                 .score(0.92)
                 .build();
         when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(doc));
+        ChatResponseMetadata metadata = ChatResponseMetadata.builder()
+                .model("gpt-4o-mini")
+                .usage(new DefaultUsage(80, 16, 96))
+                .build();
         when(chatModel.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(
                 new Generation(new AssistantMessage(
-                        "Employees get 20 days of annual leave per year [1]. Email hr@company.com for details.")))));
+                        "Employees get 20 days of annual leave per year [1]. Email hr@company.com for details."))), metadata));
 
         mockMvc.perform(post("/api/rag/ask")
                         .header(SecurityFilter.API_KEY_HEADER, API_KEY)
@@ -176,6 +190,9 @@ class SecurityAndGuardrailsIntegrationTest {
                 .andExpect(jsonPath("$.answer").value(
                         "Employees get 20 days of annual leave per year [1]. Email [REDACTED_EMAIL] for details."))
                 .andExpect(jsonPath("$.grounded").value(true))
+                .andExpect(jsonPath("$.promptVersion").value("v1"))
+                .andExpect(jsonPath("$.usage.totalTokens").value(96))
+                .andExpect(jsonPath("$.usage.model").value("gpt-4o-mini"))
                 .andExpect(jsonPath("$.citations[0].sourceNumber").value(1))
                 .andExpect(jsonPath("$.citations[0].filename").value("policy.pdf"))
                 .andExpect(jsonPath("$.citations[0].chunkIndex").value(1))
@@ -385,6 +402,54 @@ class SecurityAndGuardrailsIntegrationTest {
         mockMvc.perform(get("/api/embeddings/search")
                         .header(SecurityFilter.API_KEY_HEADER, API_KEY))
                 .andExpect(status().isMethodNotAllowed());
+    }
+
+    @Test
+    void streamsRagAnswerAsSseEventsWithRollingRedactionAndMetadata() throws Exception {
+        Document doc = Document.builder()
+                .id("doc-stream-1")
+                .text("Employees receive 20 days of annual leave.")
+                .metadata(Map.of("filename", "policy.pdf", "document_key", "hr-policy", "version", 1, "chunk_index", 0))
+                .score(0.95)
+                .build();
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(doc));
+        when(chatModel.stream(any(Prompt.class))).thenReturn(Flux.just(
+                new ChatResponse(List.of(new Generation(new AssistantMessage("Employees receive 20 days of annual leave [1]. ")))),
+                new ChatResponse(List.of(new Generation(new AssistantMessage("Email hr@")))),
+                new ChatResponse(List.of(new Generation(new AssistantMessage("company.com for help."))))
+        ));
+
+        MvcResult mvcResult = mockMvc.perform(post("/api/rag/ask/stream")
+                        .header(SecurityFilter.API_KEY_HEADER, API_KEY)
+                        .header(SecurityFilter.TENANT_ID_HEADER, "acme")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"What is the annual leave policy?\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        MvcResult completed = mockMvc.perform(asyncDispatch(mvcResult))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        String body = completed.getResponse().getContentAsString();
+        StringBuilder streamedText = new StringBuilder();
+        String[] blocks = body.split("\\n\\n");
+        for (String block : blocks) {
+            if (block.startsWith("event:token\n") && block.contains("\ndata:")) {
+                int idx = block.indexOf("\ndata:") + "\ndata:".length();
+                streamedText.append(block.substring(idx).stripLeading());
+            }
+        }
+        assertThat(streamedText.toString())
+                .isEqualTo("Employees receive 20 days of annual leave [1]. Email [REDACTED_EMAIL] for help.");
+        assertThat(body)
+                .contains("event:token")
+                .doesNotContain("hr@company.com")
+                .contains("event:metadata")
+                .contains("\"promptVersion\":\"v1\"")
+                .contains("\"grounded\":true")
+                .contains("\"done\":true")
+                .contains("\"documentKey\":\"hr-policy\"");
     }
 
     @Test
