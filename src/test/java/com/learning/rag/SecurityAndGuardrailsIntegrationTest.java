@@ -1,8 +1,10 @@
 package com.learning.rag;
 
+import com.learning.rag.audit.AuditService;
 import com.learning.rag.config.AppGuardrailProperties;
 import com.learning.rag.config.AppPromptProperties;
 import com.learning.rag.config.AppSecurityProperties;
+import com.learning.rag.controller.AuditLogController;
 import com.learning.rag.controller.DocumentUploadController;
 import com.learning.rag.controller.EmbeddingController;
 import com.learning.rag.controller.RagController;
@@ -10,7 +12,9 @@ import com.learning.rag.exception.GlobalExceptionHandler;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.guardrail.PiiRedactor;
 import com.learning.rag.prompt.PromptManager;
+import com.learning.rag.repository.InMemoryAuditLogRepository;
 import com.learning.rag.repository.InMemoryDocumentVersionRepository;
+import com.learning.rag.security.JwtVerifier;
 import com.learning.rag.security.SecurityFilter;
 import com.learning.rag.security.TenantContext;
 import com.learning.rag.service.DocumentChunkingService;
@@ -89,6 +93,8 @@ class SecurityAndGuardrailsIntegrationTest {
         securityProperties = new AppSecurityProperties();
         securityProperties.setEnabled(true);
         securityProperties.setApiKeys(List.of(" ", API_KEY, ""));
+        securityProperties.getJwt().setEnabled(true);
+        securityProperties.getJwt().setSecret("integration-test-jwt-secret-key-at-least-32-bytes!");
         securityProperties.getRateLimit().setEnabled(true);
         securityProperties.getRateLimit().setRequestsPerMinute(20);
 
@@ -121,12 +127,16 @@ class SecurityAndGuardrailsIntegrationTest {
         EmbeddingService embeddingService = new EmbeddingService(
                 embeddingModel, vectorStore, guardrailService, guardrailProperties);
 
-        SecurityFilter securityFilter = new SecurityFilter(securityProperties);
+        InMemoryAuditLogRepository auditLogRepository = new InMemoryAuditLogRepository();
+        AuditService auditService = new AuditService(auditLogRepository);
+        JwtVerifier jwtVerifier = new JwtVerifier(securityProperties);
+        SecurityFilter securityFilter = new SecurityFilter(securityProperties, jwtVerifier, auditService);
 
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new RagController(ragService),
                         new DocumentUploadController(ingestionService),
-                        new EmbeddingController(embeddingService))
+                        new EmbeddingController(embeddingService),
+                        new AuditLogController(auditService))
                 .addFilters(securityFilter)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
@@ -197,6 +207,15 @@ class SecurityAndGuardrailsIntegrationTest {
                 .andExpect(jsonPath("$.citations[0].filename").value("policy.pdf"))
                 .andExpect(jsonPath("$.citations[0].chunkIndex").value(1))
                 .andExpect(jsonPath("$.citations[0].score").value(0.92));
+
+        // Audit log endpoint accessible to ADMIN and scoped to caller's tenant
+        mockMvc.perform(get("/api/audit-logs")
+                        .header(SecurityFilter.API_KEY_HEADER, API_KEY)
+                        .header(SecurityFilter.TENANT_ID_HEADER, "acme"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].tenantId").value("acme"))
+                .andExpect(jsonPath("$[0].action").value("RAG_ASK"))
+                .andExpect(jsonPath("$[0].outcome").value("SUCCESS"));
 
         ArgumentCaptor<SearchRequest> searchCaptor = ArgumentCaptor.forClass(SearchRequest.class);
         verify(vectorStore).similaritySearch(searchCaptor.capture());

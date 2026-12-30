@@ -342,9 +342,15 @@ Prompt templates are externalized under `src/main/resources/prompts/` (`rag-syst
 ## Guardrails and Security
 
 All `/api/**` endpoints include:
-- **API Key Authentication:** Pass `X-API-Key: <key>` matching `APP_API_KEYS` (comma-separated). Enabled by default (`APP_SECURITY_ENABLED=true`); fails closed with `401` when no keys are configured.
-- **Rate Limiting:** Sliding-window per-client limit (`APP_RATE_LIMIT_RPM`, default `60` req/min) returning `429 Too Many Requests` with `Retry-After`.
-- **Tenant Isolation:** Optional `X-Tenant-Id` header (`[a-zA-Z0-9_-]{1,64}`, defaults to `default`) scopes ingestion and vector search via `tenant_id` metadata filters.
+- **JWT Authentication (HS256):** Pass `Authorization: Bearer <jwt>` verified against `APP_JWT_SECRET` (32+ bytes), validating `alg=HS256`, signature, `exp`, optional `nbf`/`iss`/`aud`, `sub`, `tenant_id`, and `roles`.
+- **RBAC Authorization:** Roles `VIEWER`, `EDITOR`, and `ADMIN`:
+  - `VIEWER`, `EDITOR`, `ADMIN`: `POST /api/rag/ask`, `POST /api/rag/ask/stream`, `GET /api/documents`, `GET /api/documents/{key}/versions`
+  - `EDITOR`, `ADMIN`: `POST /api/documents/upload`, `POST /api/documents/{key}/rollback/{version}`, `POST /api/embeddings/*`
+  - `ADMIN`: `DELETE /api/documents/{key}`, `GET /api/audit-logs`
+- **API Key Fallback (Service-to-Service):** Pass `X-API-Key: <key>` matching `APP_API_KEYS` (comma-separated). Optional `app.security.api-key-tenants` pins a key to a specific tenant. Fails closed with `401` when neither JWT nor API keys are configured.
+- **Hardened Tenant Isolation:** For JWTs and tenant-bound API keys, `tenant_id` is derived strictly from the authenticated identity; mismatched `X-Tenant-Id` headers are rejected with `403 Forbidden`. Optional PostgreSQL RLS policies are provided in `init/03-audit-and-rls.sql`.
+- **Persistent Audit Trail:** All `/api/**` requests (including auth failures, tenant spoofing attempts, RBAC denials, rate-limit hits, and guardrail blocks) are recorded in `audit_log` (without raw secrets/tokens) and viewable by `ADMIN` via `GET /api/audit-logs?limit=50`.
+- **Rate Limiting:** Sliding-window per-principal limit (`APP_RATE_LIMIT_RPM`, default `60` req/min) returning `429 Too Many Requests` with `Retry-After`.
 - **Security Headers:** `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control`, `Content-Security-Policy`, and `Strict-Transport-Security` (over HTTPS).
 - **Input & Upload Validation:** `@NotBlank` + `@Size` caps on text DTOs, sanitized filenames, and Apache Tika magic-byte MIME verification against the extension allowlist.
 - **AI Guardrails:**

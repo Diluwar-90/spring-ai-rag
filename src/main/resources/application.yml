@@ -58,6 +58,14 @@ app:
   security:
     enabled: ${APP_SECURITY_ENABLED:true}
     api-keys: ${APP_API_KEYS:}
+    jwt:
+      enabled: ${APP_JWT_ENABLED:true}
+      secret: ${APP_JWT_SECRET:}
+      issuer: ${APP_JWT_ISSUER:}
+      audience: ${APP_JWT_AUDIENCE:}
+      tenant-claim: ${APP_JWT_TENANT_CLAIM:tenant_id}
+      roles-claim: ${APP_JWT_ROLES_CLAIM:roles}
+      clock-skew-seconds: ${APP_JWT_CLOCK_SKEW_SECONDS:30}
     rate-limit:
       enabled: ${APP_RATE_LIMIT_ENABLED:true}
       requests-per-minute: ${APP_RATE_LIMIT_RPM:60}
