@@ -5,6 +5,7 @@ import com.learning.rag.dto.DocumentVersion;
 import com.learning.rag.exception.DocumentNotFoundException;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.repository.DocumentVersionRepository;
+import com.learning.rag.scalability.RagCacheService;
 import com.learning.rag.security.TenantContext;
 import org.apache.tika.Tika;
 import org.slf4j.Logger;
@@ -62,17 +63,20 @@ public class DocumentIngestionService {
     private final DocumentChunkingService chunkingService;
     private final GuardrailService guardrailService;
     private final DocumentVersionRepository versionRepository;
+    private final RagCacheService ragCacheService;
     private final Tika tika;
 
     public DocumentIngestionService(
             VectorStore vectorStore,
             DocumentChunkingService chunkingService,
             GuardrailService guardrailService,
-            DocumentVersionRepository versionRepository) {
+            DocumentVersionRepository versionRepository,
+            RagCacheService ragCacheService) {
         this.vectorStore = vectorStore;
         this.chunkingService = chunkingService;
         this.guardrailService = guardrailService;
         this.versionRepository = versionRepository;
+        this.ragCacheService = ragCacheService;
         this.tika = new Tika();
     }
 
@@ -211,6 +215,7 @@ public class DocumentIngestionService {
                 true,
                 uploadedAt
         );
+        ragCacheService.invalidateTenant(tenantId);
 
         String message = newVersion == 1
                 ? "Document uploaded successfully"
@@ -257,6 +262,7 @@ public class DocumentIngestionService {
 
         versionRepository.deactivateOtherVersions(tenantId, documentKey, targetVersion);
         versionRepository.activateVersion(tenantId, documentKey, targetVersion);
+        ragCacheService.invalidateTenant(tenantId);
 
         return new DocumentVersion(
                 target.tenantId(),
@@ -291,6 +297,7 @@ public class DocumentIngestionService {
         } else {
             versionRepository.deactivateAllVersions(tenantId, documentKey);
         }
+        ragCacheService.invalidateTenant(tenantId);
     }
 
     public String normalizeDocumentKey(String rawKey) {

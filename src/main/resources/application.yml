@@ -15,6 +15,35 @@ spring:
     username: ${DB_USERNAME:rag_user}
     password: ${DB_PASSWORD:rag_password}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: 5000
+      idle-timeout: 300000
+      max-lifetime: 1800000
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      retries: 3
+      properties:
+        max.request.size: 15728640
+    consumer:
+      group-id: ${KAFKA_CONSUMER_GROUP:spring-ai-rag-ingestion}
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        max.partition.fetch.bytes: 15728640
 
   ai:
     retry:
@@ -82,6 +111,22 @@ app:
     temperature: ${APP_PROMPT_TEMPERATURE:0.2}
     max-tokens: ${APP_PROMPT_MAX_TOKENS:800}
     stream-timeout-millis: ${APP_STREAM_TIMEOUT_MILLIS:120000}
+  scalability:
+    redis:
+      enabled: ${APP_REDIS_ENABLED:true}
+    cache:
+      enabled: ${APP_CACHE_ENABLED:true}
+      rag-ttl-seconds: ${APP_RAG_CACHE_TTL_SECONDS:300}
+      max-in-memory-entries: ${APP_RAG_CACHE_MAX_ENTRIES:500}
+    kafka:
+      enabled: ${APP_KAFKA_ENABLED:true}
+      ingestion-topic: ${APP_KAFKA_INGESTION_TOPIC:rag.document.ingestion}
+      dlt-topic: ${APP_KAFKA_DLT_TOPIC:rag.document.ingestion.dlt}
+      max-retries: ${APP_KAFKA_MAX_RETRIES:3}
+    circuit-breaker:
+      enabled: ${APP_CIRCUIT_BREAKER_ENABLED:true}
+      failure-threshold: ${APP_CIRCUIT_BREAKER_THRESHOLD:5}
+      open-duration-seconds: ${APP_CIRCUIT_BREAKER_OPEN_SECONDS:30}
 
 logging:
   level:

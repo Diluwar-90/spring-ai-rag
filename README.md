@@ -260,12 +260,22 @@ Parameter:
 
 Purpose: Extract document content, split it into chunks, redact PII, and store embeddings in pgvector with automatic versioning. Re-uploading identical content (same SHA-256 hash) skips re-embedding. Uploading updated content increments `version` and keeps previous versions inactive (`is_active = false`) for historical querying and rollback.
 
-### 4a. Document Version Management
+### 4a. Document Version Management & Async Ingestion (Kafka)
 
+- **POST** `/api/documents/upload/async` (`EDITOR`/`ADMIN`) — Enqueue document ingestion on Kafka topic `rag.document.ingestion` (`202 Accepted` with `jobId`), with automatic retries and dead-letter topic (`rag.document.ingestion.dlt`).
+- **GET** `/api/documents/jobs?limit=50` — List recent ingestion jobs for the current tenant.
+- **GET** `/api/documents/jobs/{jobId}` — Check async job status (`PENDING`, `PROCESSING`, `COMPLETED`, `DEAD_LETTER`).
 - **GET** `/api/documents` — List active documents for the current tenant.
 - **GET** `/api/documents/{documentKey}/versions` — List all versions (active and inactive) for a document.
 - **POST** `/api/documents/{documentKey}/rollback/{version}` — Deactivate the current version and reactivate an older version.
 - **DELETE** `/api/documents/{documentKey}` — Soft-deactivate a document (keeps history for rollback). Pass `?purge=true` to permanently delete chunks and version history.
+
+### Scalability Stack (Redis, Kafka, Caching, Circuit Breaker)
+
+- **Redis** (`APP_REDIS_ENABLED=true`, `REDIS_HOST`, `REDIS_PORT`): Distributed rate limiting across app instances and tenant/version-scoped RAG answer caching with O(1) epoch invalidation on upload/rollback/delete (graceful in-memory fallback if Redis is unreachable).
+- **Kafka** (`APP_KAFKA_ENABLED=true`, `KAFKA_BOOTSTRAP_SERVERS`): Async ingestion pipeline with retries (`APP_KAFKA_MAX_RETRIES=3`) and DLT (`rag.document.ingestion.dlt`), tracked in PostgreSQL `ingestion_jobs` (`init/04-ingestion-jobs.sql`).
+- **Circuit Breaker:** Fails fast with `503 Service Unavailable` after `APP_CIRCUIT_BREAKER_THRESHOLD` (default `5`) consecutive AI failures and auto-probes after `APP_CIRCUIT_BREAKER_OPEN_SECONDS` (default `30s`).
+- **HikariCP Pool Tuning:** Configured via `DB_POOL_MAX_SIZE` (default `10`) and `DB_POOL_MIN_IDLE` (default `2`).
 
 ### 5. Chunk Preview
 

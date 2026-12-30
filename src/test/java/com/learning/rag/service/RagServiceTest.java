@@ -2,12 +2,15 @@ package com.learning.rag.service;
 
 import com.learning.rag.config.AppGuardrailProperties;
 import com.learning.rag.config.AppPromptProperties;
+import com.learning.rag.config.AppScalabilityProperties;
 import com.learning.rag.dto.Citation;
 import com.learning.rag.dto.RagResponse;
 import com.learning.rag.exception.GuardrailViolationException;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.guardrail.PiiRedactor;
 import com.learning.rag.prompt.PromptManager;
+import com.learning.rag.resilience.AiCircuitBreaker;
+import com.learning.rag.scalability.InMemoryRagCacheService;
 import com.learning.rag.security.TenantContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,7 +81,16 @@ class RagServiceTest {
 
         GuardrailService guardrailService = new GuardrailService(props, new PiiRedactor(), moderationProvider);
         PromptManager promptManager = new PromptManager(promptProperties);
-        ragService = new RagService(builder, vectorStore, guardrailService, props, promptManager, promptProperties);
+        AppScalabilityProperties scalabilityProperties = new AppScalabilityProperties();
+        ragService = new RagService(
+                builder,
+                vectorStore,
+                guardrailService,
+                props,
+                promptManager,
+                promptProperties,
+                new InMemoryRagCacheService(scalabilityProperties.getCache()),
+                new AiCircuitBreaker(scalabilityProperties));
         TenantContext.setTenantId("acme");
     }
 

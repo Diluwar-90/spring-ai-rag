@@ -10,6 +10,8 @@ import com.learning.rag.dto.UsageInfo;
 import com.learning.rag.exception.GuardrailViolationException;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.prompt.PromptManager;
+import com.learning.rag.resilience.AiCircuitBreaker;
+import com.learning.rag.scalability.RagCacheService;
 import com.learning.rag.security.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,6 +61,8 @@ public class RagService {
     private final AppGuardrailProperties guardrailProperties;
     private final PromptManager promptManager;
     private final AppPromptProperties promptProperties;
+    private final RagCacheService ragCacheService;
+    private final AiCircuitBreaker circuitBreaker;
 
     public RagService(
             ChatClient.Builder chatClientBuilder,
@@ -66,7 +70,9 @@ public class RagService {
             GuardrailService guardrailService,
             AppGuardrailProperties guardrailProperties,
             PromptManager promptManager,
-            AppPromptProperties promptProperties) {
+            AppPromptProperties promptProperties,
+            RagCacheService ragCacheService,
+            AiCircuitBreaker circuitBreaker) {
 
         List<String> blockedTerms = guardrailProperties.getBlockedTerms() == null
                 ? List.of()
@@ -91,6 +97,8 @@ public class RagService {
         this.guardrailProperties = guardrailProperties;
         this.promptManager = promptManager;
         this.promptProperties = promptProperties;
+        this.ragCacheService = ragCacheService;
+        this.circuitBreaker = circuitBreaker;
     }
 
     public RagResponse askQuestion(String question) {
@@ -98,8 +106,19 @@ public class RagService {
     }
 
     public RagResponse askQuestion(String question, String rawDocumentKey, Integer version) {
-        PreparedRagContext prepared = prepareContext(question, rawDocumentKey, version);
         String promptVersion = promptManager.getActiveVersion();
+        String tenantId = TenantContext.getTenantId();
+        String normalizedKey = validateAndNormalizeDocumentKey(rawDocumentKey, version);
+
+        guardrailService.validateUserInput(question);
+        String sanitizedQuestion = guardrailService.sanitizeInput(question);
+
+        var cached = ragCacheService.get(tenantId, promptVersion, normalizedKey, version, sanitizedQuestion);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+
+        PreparedRagContext prepared = prepareContextAfterValidation(sanitizedQuestion, tenantId, normalizedKey, version);
 
         if (prepared.allCitations().isEmpty()) {
             return new RagResponse(prepared.sanitizedQuestion(), NO_RESULTS_MESSAGE, List.of(), true, promptVersion, null);
@@ -108,12 +127,13 @@ public class RagService {
         String systemPrompt = promptManager.getSystemPrompt();
         String userPrompt = promptManager.renderUserPrompt(prepared.context(), prepared.sanitizedQuestion());
 
-        ChatResponse chatResponse = chatClient.prompt()
-                .options(buildChatOptions())
-                .system(systemPrompt)
-                .user(userPrompt)
-                .call()
-                .chatResponse();
+        ChatResponse chatResponse = circuitBreaker.execute("chat", () ->
+                chatClient.prompt()
+                        .options(buildChatOptions())
+                        .system(systemPrompt)
+                        .user(userPrompt)
+                        .call()
+                        .chatResponse());
 
         String rawAnswer = extractContent(chatResponse);
         UsageInfo usage = extractUsage(chatResponse);
@@ -122,7 +142,10 @@ public class RagService {
         List<Citation> citedSources = extractCitedSources(safeAnswer, prepared.allCitations());
         boolean grounded = guardrailService.isGrounded(safeAnswer, citedSources, prepared.retrievedTexts());
 
-        return new RagResponse(prepared.sanitizedQuestion(), safeAnswer, citedSources, grounded, promptVersion, usage);
+        RagResponse response = new RagResponse(
+                prepared.sanitizedQuestion(), safeAnswer, citedSources, grounded, promptVersion, usage);
+        ragCacheService.put(tenantId, promptVersion, normalizedKey, version, sanitizedQuestion, response);
+        return response;
     }
 
     public SseEmitter streamQuestion(String question, String rawDocumentKey, Integer version) {
@@ -219,22 +242,28 @@ public class RagService {
     }
 
     private PreparedRagContext prepareContext(String question, String rawDocumentKey, Integer version) {
+        String normalizedDocumentKey = validateAndNormalizeDocumentKey(rawDocumentKey, version);
+        guardrailService.validateUserInput(question);
+        String sanitizedQuestion = guardrailService.sanitizeInput(question);
+        return prepareContextAfterValidation(sanitizedQuestion, TenantContext.getTenantId(), normalizedDocumentKey, version);
+    }
+
+    private String validateAndNormalizeDocumentKey(String rawDocumentKey, Integer version) {
         if (version != null && (rawDocumentKey == null || rawDocumentKey.isBlank())) {
             throw new IllegalArgumentException("documentKey is required when querying a specific version.");
         }
-
-        String normalizedDocumentKey = null;
         if (rawDocumentKey != null && !rawDocumentKey.isBlank()) {
-            normalizedDocumentKey = rawDocumentKey.trim().toLowerCase(Locale.ROOT);
-            if (!VALID_DOCUMENT_KEY_PATTERN.matcher(normalizedDocumentKey).matches()) {
+            String normalized = rawDocumentKey.trim().toLowerCase(Locale.ROOT);
+            if (!VALID_DOCUMENT_KEY_PATTERN.matcher(normalized).matches()) {
                 throw new IllegalArgumentException("Invalid documentKey format");
             }
+            return normalized;
         }
+        return null;
+    }
 
-        guardrailService.validateUserInput(question);
-        String sanitizedQuestion = guardrailService.sanitizeInput(question);
-
-        String tenantId = TenantContext.getTenantId();
+    private PreparedRagContext prepareContextAfterValidation(
+            String sanitizedQuestion, String tenantId, String normalizedDocumentKey, Integer version) {
         FilterExpressionBuilder fb = new FilterExpressionBuilder();
         FilterExpressionBuilder.Op filter = fb.eq("tenant_id", tenantId);
 

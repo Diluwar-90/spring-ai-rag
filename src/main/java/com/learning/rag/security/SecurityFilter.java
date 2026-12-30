@@ -2,6 +2,7 @@ package com.learning.rag.security;
 
 import com.learning.rag.audit.AuditService;
 import com.learning.rag.config.AppSecurityProperties;
+import com.learning.rag.scalability.RateLimiterService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -26,8 +27,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 @Component
@@ -40,7 +39,6 @@ public class SecurityFilter extends OncePerRequestFilter {
     public static final String TENANT_ID_HEADER = "X-Tenant-Id";
     private static final String BEARER_PREFIX = "Bearer ";
 
-    private static final long WINDOW_MILLIS = 60_000L;
     private static final Pattern VALID_TENANT_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{1,64}$");
 
     private static final Set<Role> ADMIN_ONLY = EnumSet.of(Role.ADMIN);
@@ -50,17 +48,17 @@ public class SecurityFilter extends OncePerRequestFilter {
     private final AppSecurityProperties securityProperties;
     private final JwtVerifier jwtVerifier;
     private final AuditService auditService;
-
-    private final ConcurrentHashMap<String, RateLimitBucket> rateLimitBuckets = new ConcurrentHashMap<>();
-    private final AtomicLong lastCleanupTime = new AtomicLong(System.currentTimeMillis());
+    private final RateLimiterService rateLimiterService;
 
     public SecurityFilter(
             AppSecurityProperties securityProperties,
             JwtVerifier jwtVerifier,
-            AuditService auditService) {
+            AuditService auditService,
+            RateLimiterService rateLimiterService) {
         this.securityProperties = securityProperties;
         this.jwtVerifier = jwtVerifier;
         this.auditService = auditService;
+        this.rateLimiterService = rateLimiterService;
         if (securityProperties.isEnabled() && effectiveApiKeys().isEmpty() && !jwtVerifier.isConfigured()) {
             log.warn("API security is enabled but neither APP_API_KEYS nor APP_JWT_SECRET (32+ bytes) is configured. All /api/** requests will be rejected with 401.");
         }
@@ -140,10 +138,11 @@ public class SecurityFilter extends OncePerRequestFilter {
             return;
         }
 
-        // 3. Rate limiting
+        // 3. Rate limiting (Redis-backed when enabled, with in-memory fallback)
         if (securityProperties.getRateLimit().isEnabled()) {
             String rateKey = resolveRateLimitKey(request, principal);
-            if (!tryAcquireRateLimit(rateKey)) {
+            int rpm = securityProperties.getRateLimit().getRequestsPerMinute();
+            if (!rateLimiterService.tryAcquire(rateKey, rpm)) {
                 auditService.record(
                         principal.tenantId(), principal.subject(), principal.rolesCsv(),
                         "RATE_LIMIT_EXCEEDED", method, path, null,
@@ -226,6 +225,7 @@ public class SecurityFilter extends OncePerRequestFilter {
             return ADMIN_ONLY;
         }
         if (path.equals("/api/documents/upload")
+                || path.equals("/api/documents/upload/async")
                 || (path.startsWith("/api/documents/") && path.contains("/rollback/"))
                 || path.startsWith("/api/embeddings/")) {
             return EDITOR_OR_ADMIN;
@@ -242,6 +242,12 @@ public class SecurityFilter extends OncePerRequestFilter {
         }
         if (path.equals("/api/documents/upload")) {
             return "DOCUMENT_UPLOAD";
+        }
+        if (path.equals("/api/documents/upload/async")) {
+            return "DOCUMENT_UPLOAD_ASYNC";
+        }
+        if (path.startsWith("/api/documents/jobs")) {
+            return "INGESTION_JOB_READ";
         }
         if (path.equals("/api/documents") && "GET".equalsIgnoreCase(method)) {
             return "DOCUMENT_LIST";
@@ -271,7 +277,13 @@ public class SecurityFilter extends OncePerRequestFilter {
     }
 
     private String resolveResource(String path) {
-        if (path.startsWith("/api/documents/") && !path.equals("/api/documents/upload")) {
+        if (path.startsWith("/api/documents/jobs/")) {
+            return path.substring("/api/documents/jobs/".length());
+        }
+        if (path.startsWith("/api/documents/")
+                && !path.equals("/api/documents/upload")
+                && !path.equals("/api/documents/upload/async")
+                && !path.equals("/api/documents/jobs")) {
             String remainder = path.substring("/api/documents/".length());
             int slash = remainder.indexOf('/');
             return slash > 0 ? remainder.substring(0, slash) : remainder;
@@ -324,29 +336,6 @@ public class SecurityFilter extends OncePerRequestFilter {
         return "ip:" + (remoteAddr == null ? "unknown" : remoteAddr);
     }
 
-    private boolean tryAcquireRateLimit(String clientKey) {
-        long now = System.currentTimeMillis();
-        cleanupExpiredBucketsIfNeeded(now);
-        int limit = Math.max(1, securityProperties.getRateLimit().getRequestsPerMinute());
-
-        RateLimitBucket bucket = rateLimitBuckets.compute(clientKey, (key, existing) -> {
-            if (existing == null || now - existing.windowStart >= WINDOW_MILLIS) {
-                return new RateLimitBucket(now, 1);
-            }
-            existing.count++;
-            return existing;
-        });
-
-        return bucket.count <= limit;
-    }
-
-    private void cleanupExpiredBucketsIfNeeded(long now) {
-        long last = lastCleanupTime.get();
-        if (now - last >= WINDOW_MILLIS && lastCleanupTime.compareAndSet(last, now)) {
-            rateLimitBuckets.entrySet().removeIf(entry -> now - entry.getValue().windowStart >= WINDOW_MILLIS);
-        }
-    }
-
     private String sha256Hex(String value) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
@@ -376,15 +365,5 @@ public class SecurityFilter extends OncePerRequestFilter {
 
     private String escapeJson(String value) {
         return value.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
-
-    private static final class RateLimitBucket {
-        final long windowStart;
-        int count;
-
-        RateLimitBucket(long windowStart, int count) {
-            this.windowStart = windowStart;
-            this.count = count;
-        }
     }
 }

@@ -1,8 +1,10 @@
 package com.learning.rag.security;
 
 import com.learning.rag.audit.AuditService;
+import com.learning.rag.audit.AuditService;
 import com.learning.rag.config.AppSecurityProperties;
 import com.learning.rag.repository.InMemoryAuditLogRepository;
+import com.learning.rag.scalability.InMemoryRateLimiterService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockFilterChain;
@@ -41,7 +43,7 @@ class SecurityFilterTest {
     void rejectsMissingOrInvalidApiKeySetsSecurityHeadersAndAuditsFailure() throws Exception {
         AppSecurityProperties props = props(List.of("valid-key"), 60);
         InMemoryAuditLogRepository auditRepo = new InMemoryAuditLogRepository();
-        SecurityFilter filter = new SecurityFilter(props, new JwtVerifier(props), new AuditService(auditRepo));
+        SecurityFilter filter = new SecurityFilter(props, new JwtVerifier(props), new AuditService(auditRepo), new InMemoryRateLimiterService());
 
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/rag/ask");
         req.addHeader(SecurityFilter.API_KEY_HEADER, "wrong-key");
@@ -65,7 +67,7 @@ class SecurityFilterTest {
     void propagatesAndClearsTenantAndPrincipalWithoutLoggingRawApiKey() throws Exception {
         AppSecurityProperties props = props(List.of("super-secret-api-key"), 60);
         InMemoryAuditLogRepository auditRepo = new InMemoryAuditLogRepository();
-        SecurityFilter filter = new SecurityFilter(props, new JwtVerifier(props), new AuditService(auditRepo));
+        SecurityFilter filter = new SecurityFilter(props, new JwtVerifier(props), new AuditService(auditRepo), new InMemoryRateLimiterService());
 
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/rag/ask");
         req.addHeader(SecurityFilter.API_KEY_HEADER, "super-secret-api-key");
@@ -92,7 +94,7 @@ class SecurityFilterTest {
     void enforcesRbacAndBlocksTenantHeaderSpoofingForJwt() throws Exception {
         AppSecurityProperties props = props(List.of(), 60);
         InMemoryAuditLogRepository auditRepo = new InMemoryAuditLogRepository();
-        SecurityFilter filter = new SecurityFilter(props, new JwtVerifier(props), new AuditService(auditRepo));
+        SecurityFilter filter = new SecurityFilter(props, new JwtVerifier(props), new AuditService(auditRepo), new InMemoryRateLimiterService());
 
         String viewerJwt = jwtFor("viewer-1", "acme", "[\"VIEWER\"]");
         String editorJwt = jwtFor("editor-1", "acme", "[\"EDITOR\"]");
@@ -149,7 +151,7 @@ class SecurityFilterTest {
         AppSecurityProperties props = props(List.of("tenant-key"), 1);
         props.setApiKeyTenants(Map.of("tenant-key", "acme"));
         InMemoryAuditLogRepository auditRepo = new InMemoryAuditLogRepository();
-        SecurityFilter filter = new SecurityFilter(props, new JwtVerifier(props), new AuditService(auditRepo));
+        SecurityFilter filter = new SecurityFilter(props, new JwtVerifier(props), new AuditService(auditRepo), new InMemoryRateLimiterService());
 
         MockHttpServletRequest badTenantReq = new MockHttpServletRequest("POST", "/api/rag/ask");
         badTenantReq.addHeader(SecurityFilter.API_KEY_HEADER, "tenant-key");

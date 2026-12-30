@@ -2,7 +2,11 @@ package com.learning.rag.controller;
 
 import com.learning.rag.dto.DocumentUploadResponse;
 import com.learning.rag.dto.DocumentVersion;
+import com.learning.rag.dto.IngestionJob;
+import com.learning.rag.kafka.KafkaIngestionService;
 import com.learning.rag.service.DocumentIngestionService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -20,9 +24,13 @@ import java.util.Map;
 @RequestMapping("/api/documents")
 public class DocumentUploadController {
     private final DocumentIngestionService service;
+    private final KafkaIngestionService kafkaIngestionService;
 
-    public DocumentUploadController(DocumentIngestionService service) {
+    public DocumentUploadController(
+            DocumentIngestionService service,
+            KafkaIngestionService kafkaIngestionService) {
         this.service = service;
+        this.kafkaIngestionService = kafkaIngestionService;
     }
 
     @PostMapping("/upload")
@@ -30,6 +38,25 @@ public class DocumentUploadController {
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "documentKey", required = false) String documentKey) throws IOException {
         return service.uploadDocument(file, documentKey);
+    }
+
+    @PostMapping("/upload/async")
+    public ResponseEntity<IngestionJob> uploadAsync(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "documentKey", required = false) String documentKey) throws IOException {
+        IngestionJob job = kafkaIngestionService.submitAsyncUpload(file, documentKey);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(job);
+    }
+
+    @GetMapping("/jobs")
+    public List<IngestionJob> listJobs(
+            @RequestParam(value = "limit", defaultValue = "50") int limit) {
+        return kafkaIngestionService.listJobs(limit);
+    }
+
+    @GetMapping("/jobs/{jobId}")
+    public IngestionJob getJob(@PathVariable("jobId") String jobId) {
+        return kafkaIngestionService.getJob(jobId);
     }
 
     @GetMapping

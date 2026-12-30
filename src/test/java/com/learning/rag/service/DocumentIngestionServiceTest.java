@@ -1,12 +1,14 @@
 package com.learning.rag.service;
 
 import com.learning.rag.config.AppGuardrailProperties;
+import com.learning.rag.config.AppScalabilityProperties;
 import com.learning.rag.dto.DocumentUploadResponse;
 import com.learning.rag.dto.DocumentVersion;
 import com.learning.rag.exception.DocumentNotFoundException;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.guardrail.PiiRedactor;
 import com.learning.rag.repository.InMemoryDocumentVersionRepository;
+import com.learning.rag.scalability.InMemoryRagCacheService;
 import com.learning.rag.security.TenantContext;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -59,7 +61,12 @@ class DocumentIngestionServiceTest {
         when(moderationProvider.getIfAvailable()).thenReturn(null);
         GuardrailService guardrailService = new GuardrailService(props, new PiiRedactor(), moderationProvider);
 
-        service = new DocumentIngestionService(vectorStore, chunkingService, guardrailService, versionRepository);
+        service = new DocumentIngestionService(
+                vectorStore,
+                chunkingService,
+                guardrailService,
+                versionRepository,
+                new InMemoryRagCacheService(new AppScalabilityProperties().getCache()));
         TenantContext.setTenantId("tenant-a");
     }
 
@@ -189,7 +196,11 @@ class DocumentIngestionServiceTest {
         ObjectProvider<ModerationModel> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(null);
         DocumentIngestionService realService = new DocumentIngestionService(
-                vectorStore, realChunker, new GuardrailService(props, new PiiRedactor(), provider), versionRepository);
+                vectorStore,
+                realChunker,
+                new GuardrailService(props, new PiiRedactor(), provider),
+                versionRepository,
+                new InMemoryRagCacheService(new AppScalabilityProperties().getCache()));
 
         byte[] pdfBytes = createPdfBytes("Annual leave policy allows twenty paid days each year.");
         MockMultipartFile pdfFile = new MockMultipartFile("file", "policy.pdf", "application/pdf", pdfBytes);

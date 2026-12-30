@@ -3,6 +3,7 @@ package com.learning.rag;
 import com.learning.rag.audit.AuditService;
 import com.learning.rag.config.AppGuardrailProperties;
 import com.learning.rag.config.AppPromptProperties;
+import com.learning.rag.config.AppScalabilityProperties;
 import com.learning.rag.config.AppSecurityProperties;
 import com.learning.rag.controller.AuditLogController;
 import com.learning.rag.controller.DocumentUploadController;
@@ -11,9 +12,14 @@ import com.learning.rag.controller.RagController;
 import com.learning.rag.exception.GlobalExceptionHandler;
 import com.learning.rag.guardrail.GuardrailService;
 import com.learning.rag.guardrail.PiiRedactor;
+import com.learning.rag.kafka.KafkaIngestionService;
 import com.learning.rag.prompt.PromptManager;
 import com.learning.rag.repository.InMemoryAuditLogRepository;
 import com.learning.rag.repository.InMemoryDocumentVersionRepository;
+import com.learning.rag.repository.InMemoryIngestionJobRepository;
+import com.learning.rag.resilience.AiCircuitBreaker;
+import com.learning.rag.scalability.InMemoryRagCacheService;
+import com.learning.rag.scalability.InMemoryRateLimiterService;
 import com.learning.rag.security.JwtVerifier;
 import com.learning.rag.security.SecurityFilter;
 import com.learning.rag.security.TenantContext;
@@ -116,25 +122,48 @@ class SecurityAndGuardrailsIntegrationTest {
         ChatClient.Builder chatClientBuilder = ChatClient.builder(chatModel);
         AppPromptProperties promptProperties = new AppPromptProperties();
         PromptManager promptManager = new PromptManager(promptProperties);
+        AppScalabilityProperties scalabilityProperties = new AppScalabilityProperties();
+        scalabilityProperties.getRedis().setEnabled(false);
+        scalabilityProperties.getKafka().setEnabled(false);
+        InMemoryRagCacheService ragCacheService = new InMemoryRagCacheService(scalabilityProperties.getCache());
+        AiCircuitBreaker circuitBreaker = new AiCircuitBreaker(scalabilityProperties);
+
         RagService ragService = new RagService(
-                chatClientBuilder, vectorStore, guardrailService, guardrailProperties, promptManager, promptProperties);
+                chatClientBuilder,
+                vectorStore,
+                guardrailService,
+                guardrailProperties,
+                promptManager,
+                promptProperties,
+                ragCacheService,
+                circuitBreaker);
 
         DocumentChunkingService chunkingService = new DocumentChunkingService();
         InMemoryDocumentVersionRepository versionRepository = new InMemoryDocumentVersionRepository();
         DocumentIngestionService ingestionService = new DocumentIngestionService(
-                vectorStore, chunkingService, guardrailService, versionRepository);
+                vectorStore, chunkingService, guardrailService, versionRepository, ragCacheService);
+
+        ObjectProvider<org.springframework.kafka.core.KafkaTemplate<String, String>> kafkaProvider = mock(ObjectProvider.class);
+        when(kafkaProvider.getIfAvailable()).thenReturn(null);
+        KafkaIngestionService kafkaIngestionService = new KafkaIngestionService(
+                scalabilityProperties,
+                kafkaProvider,
+                new InMemoryIngestionJobRepository(),
+                ingestionService,
+                guardrailService);
 
         EmbeddingService embeddingService = new EmbeddingService(
-                embeddingModel, vectorStore, guardrailService, guardrailProperties);
+                embeddingModel, vectorStore, guardrailService, guardrailProperties, circuitBreaker);
 
         InMemoryAuditLogRepository auditLogRepository = new InMemoryAuditLogRepository();
         AuditService auditService = new AuditService(auditLogRepository);
         JwtVerifier jwtVerifier = new JwtVerifier(securityProperties);
-        SecurityFilter securityFilter = new SecurityFilter(securityProperties, jwtVerifier, auditService);
+        SecurityFilter securityFilter = new SecurityFilter(
+                securityProperties, jwtVerifier, auditService, new InMemoryRateLimiterService());
 
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new RagController(ragService),
-                        new DocumentUploadController(ingestionService),
+                        new DocumentUploadController(ingestionService, kafkaIngestionService),
                         new EmbeddingController(embeddingService),
                         new AuditLogController(auditService))
                 .addFilters(securityFilter)
